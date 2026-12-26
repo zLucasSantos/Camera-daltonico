@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Câmera de cores</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:#111;color:#fff;font:17px/1.35 system-ui,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}
+#view{position:relative;flex:1;overflow:hidden;touch-action:manipulation}
+#view canvas{width:100%;height:100%;object-fit:cover;display:block}
+#aim{position:absolute;width:34px;height:34px;margin:-17px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #000,inset 0 0 0 2px #000;pointer-events:none;left:50%;top:50%}
+#msg{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:14px;padding:24px;text-align:center;background:#111}
+#tag{display:flex;align-items:center;gap:14px;padding:12px 16px}
+#tag i{width:52px;height:52px;border-radius:10px;border:2px solid #fff;flex:none}
+#tag b{font-size:26px;line-height:1.1;display:block}#tag span{color:#c8c8c8;font-size:15px}
+#ctl{padding:0 16px max(14px,env(safe-area-inset-bottom));display:grid;gap:10px}
+.r{display:flex;gap:8px}.r>*{flex:1}
+button,select,label.b{font:inherit;font-weight:600;min-height:48px;border:0;border-radius:12px;background:#333;color:#fff;padding:0 10px;display:grid;place-content:center;text-align:center;cursor:pointer}
+select{display:block}button[aria-pressed=true]{background:#fff;color:#111}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#fr{display:flex;align-items:center;gap:12px;min-height:44px}#fr input{flex:1;accent-color:#fff;height:44px}
+[hidden]{display:none!important}input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+</style></head><body>
+<div id="view"><canvas id="gl"></canvas><div id="aim" hidden></div>
+<div id="msg"><p id="mt">Toque em “Permitir” quando o navegador pedir a câmera.</p><button id="go">Abrir câmera</button></div></div>
+<div id="tag" aria-live="polite"><i id="chip"></i><div><b id="nm">Sem imagem</b><span id="sub">Toque na imagem para escolher o ponto</span></div></div>
+<div id="ctl">
+<div class="r"><button id="m0" aria-pressed="false">Cor normal</button><button id="m1" aria-pressed="true">Separar cores</button></div>
+<div id="fr"><label for="k">Força</label><input id="k" type="range" min="0" max="2" step=".1" value="1.5">
+<select id="t" aria-label="Tipo de dificuldade"><option value="T">Azul e amarelo</option><option value="D">Verde</option><option value="P">Vermelho</option></select></div>
+<div class="r"><button id="fz" aria-pressed="false">Congelar</button><button id="wb" aria-pressed="false">Ajustar branco</button><label class="b">Usar foto<input id="fl" type="file" accept="image/*"></label></div>
+</div>
+<script>
+{
+/*CORE*/
+// Machado et al. 2009, severidade 1.0, em RGB linear
+const SIM={P:[[.152286,1.052583,-.204868],[.114503,.786281,.099216],[-.003882,-.048116,1.051998]],D:[[.367322,.860646,-.227968],[.280085,.672501,.047413],[-.01182,.04294,.968881]],T:[[1.255528,-.076749,-.178779],[-.078411,.930809,.147602],[.004733,.691367,.3039]]};
+// para onde vai a diferença que a pessoa não percebe
+const SHIFT={P:[[0,0,0],[.7,0,0],[.7,0,0]],D:[[0,0,0],[.7,0,0],[.7,0,0]],T:[[0,0,.7],[0,0,.7],[0,0,0]]};
+// cor corrigida = (I + força * SHIFT * (I - SIM)) * cor
+function matrix(t,k){return[0,1,2].map(i=>[0,1,2].map(j=>{let s=0;for(let n=0;n<3;n++)s+=SHIFT[t][i][n]*((n===j)-SIM[t][n][j]);return(i===j)+k*s}))}
+const dec=c=>{c/=255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4};
+const enc=c=>{c=Math.min(1,Math.max(0,c));return Math.round(255*(c<=.0031308?12.92*c:1.055*c**(1/2.4)-.055))};
+function oklab([r,g,b]){const l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b),m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+ return[.2104542553*l+.793617785*m-.0040720468*s,1.9779984951*l-2.428592205*m+.4505937099*s,.0259040371*l+.7827717662*m-.808675766*s]}
+const NAMES='Preto 141414,Cinza escuro 484848,Cinza 808080,Cinza claro b8b8b8,Branco f2f2f2,Vermelho d62828,Vermelho escuro 8b1a1a,Vinho 5c1226,Coral f2705c,Salmão f0a08a,Laranja f07c1c,Laranja escuro c05a10,Marrom 6f4326,Marrom escuro 40281a,Marrom claro a57850,Bege dcc8a4,Creme f3ead0,Amarelo f5d327,Amarelo claro f7eb9a,Mostarda c39a1e,Verde-oliva 6e6e28,Verde-limão a6cf30,Verde 2f9440,Verde escuro 1c4a2a,Verde claro 98d49a,Verde-água 9adcc8,Turquesa 22a8a0,Petróleo 14545c,Azul-claro 92c4ea,Azul 2464c8,Azul-celeste 3a9ce0,Azul-marinho 18254f,Lilás c0a4e0,Roxo 7a38a8,Roxo escuro 3e1c58,Rosa ee7fae,Rosa-claro f5c6d4,Pink e0287c,Magenta b02a90'.split(',').map(s=>{const h=s.slice(-6);return{n:s.slice(0,-7),lab:oklab([0,2,4].map(i=>dec(parseInt(h.substr(i,2),16))))}});
+function nameOf(lin){const c=oklab(lin),d=NAMES.map(o=>({n:o.n,d:Math.hypot(.8*(c[0]-o.lab[0]),1.6*(c[1]-o.lab[1]),1.6*(c[2]-o.lab[2]))})).sort((a,b)=>a.d-b.d);
+ return[d[0].n,d[1].d<d[0].d*1.35?d[1].n:null]}
+/*END*/
+const $=i=>document.getElementById(i),cv=$('gl'),gl=cv.getContext('webgl');
+const video=document.createElement('video');video.muted=true;video.playsInline=true;video.setAttribute('playsinline','');
+const still=document.createElement('canvas'),one=document.createElement('canvas');one.width=one.height=9;const ox=one.getContext('2d',{willReadFrequently:true});
+let src=null,on=true,gain=[1,1,1],pos=[.5,.5],last=0,stream=null,raf=0;
+const sh=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(o));gl.attachShader(pr,o)};
+let pr,um,ug;
+if(gl){pr=gl.createProgram();
+sh(gl.VERTEX_SHADER,'attribute vec2 p;varying vec2 v;void main(){v=vec2(p.x+1.,1.-p.y)*.5;gl_Position=vec4(p,0.,1.);}');
+sh(gl.FRAGMENT_SHADER,`precision highp float;varying vec2 v;uniform sampler2D s;uniform mat3 m;uniform vec3 g;
+vec3 d(vec3 c){return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(.04045,c));}
+vec3 e(vec3 c){c=clamp(c,0.,1.);return mix(c*12.92,1.055*pow(c,vec3(1./2.4))-.055,step(.0031308,c));}
+void main(){gl_FragColor=vec4(e(m*min(d(texture2D(s,v).rgb)*g,1.)),1.);}`);
+gl.linkProgram(pr);gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);gl.bindAttribLocation(pr,0,'p');gl.vertexAttribPointer(gl.getAttribLocation(pr,'p'),2,gl.FLOAT,false,0,0);
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+for(const[a,b]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,a,b);
+um=gl.getUniformLocation(pr,'m');ug=gl.getUniformLocation(pr,'g')}
+const dim=()=>src===video?[video.videoWidth,video.videoHeight]:[still.width,still.height];
+function draw(now){raf=requestAnimationFrame(draw);if(!src)return;const[w,h]=dim();if(!w)return;
+ if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,src);
+ const m=on?matrix($('t').value,+$('k').value):[[1,0,0],[0,1,0],[0,0,1]];
+ gl.uniformMatrix3fv(um,false,[0,1,2].flatMap(j=>m.map(r=>r[j])));gl.uniform3fv(ug,gain);gl.drawArrays(gl.TRIANGLES,0,3);
+ if(now-last>250){last=now;read()}}
+// média de um quadradinho da imagem original, antes da correção
+function sample(){const[w,h]=dim(),r=Math.max(6,Math.min(w,h)*.02);ox.drawImage(src,pos[0]*w-r,pos[1]*h-r,2*r,2*r,0,0,9,9);
+ const d=ox.getImageData(0,0,9,9).data,s=[0,0,0];let n=0;for(let i=0;i<d.length;i+=4)if(d[i+3]){n++;for(let j=0;j<3;j++)s[j]+=dec(d[i+j])}return s.map(x=>x/(n||1))}
+function read(){const c=sample().map((x,j)=>Math.min(1,x*gain[j])),[a,b]=nameOf(c);
+ if($('nm').textContent!==a)$('nm').textContent=a;const s=b?'Puxando para '+b.toLowerCase():'Cor bem definida';if($('sub').textContent!==s)$('sub').textContent=s;
+ $('chip').style.background=`rgb(${c.map(enc)})`}
+function fit(){const[w,h]=dim(),b=$('view').getBoundingClientRect(),z=Math.max(b.width/w,b.height/h);return{w:w*z,h:h*z,x:(b.width-w*z)/2,y:(b.height-h*z)/2,b}}
+function aim(){if(!src||!dim()[0])return;const f=fit();$('aim').style.left=f.x+pos[0]*f.w+'px';$('aim').style.top=f.y+pos[1]*f.h+'px'}
+function ready(){$('msg').hidden=true;$('aim').hidden=false;pos=[.5,.5];aim();if(!raf)raf=requestAnimationFrame(draw)}
+function fail(t){$('mt').textContent=t;$('msg').hidden=false}
+// depois de um "Bloquear", o navegador não pergunta mais: só a pessoa consegue liberar
+async function blocked(){
+ if(self!==top)return'Aqui é só uma prévia, e ela não deixa abrir a câmera. Abra o site pelo link https no navegador.';
+ let p;try{p=await navigator.permissions.query({name:'camera'})}catch(e){}
+ if(p?.state==='prompt')return'Falta permitir a câmera. Toque em “Abrir câmera” e depois em “Permitir”.';
+ if(p)p.onchange=()=>{if(p.state==='granted')open()};
+ const u=navigator.userAgent;
+ if(/Instagram|FBAN|FBAV|WhatsApp|; wv\)/.test(u))return'Este app não libera a câmera. Abra o link no Chrome ou no Safari.';
+ return'A câmera está bloqueada para este site. '+(/iPhone|iPad/.test(u)?'No Safari, toque no botão ao lado do endereço, entre em Ajustes do Site e coloque Câmera em Permitir. Se não resolver, veja Ajustes do iPhone > Apps > Safari > Câmera.':'Toque no ícone ao lado do endereço, entre em Permissões e libere a Câmera. Se não resolver, veja se o Chrome tem acesso à câmera nas configurações do Android.')+' Depois recarregue a página.'}
+async function open(){if(!gl)return fail('Este navegador não tem WebGL. Tente pelo Chrome ou Safari atualizado.');
+ if(!navigator.mediaDevices?.getUserMedia)return fail(location.protocol==='https:'?'Este navegador não dá acesso à câmera. Abra o link no Chrome ou no Safari.':'O navegador só pede a câmera em endereço https. Coloque o site no ar e abra pelo link.');
+ try{stream?.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}});
+  video.srcObject=stream;await video.play();src=video;$('fz').textContent='Congelar';$('fz').setAttribute('aria-pressed',false);ready()}
+ catch(e){fail(e.name==='NotAllowedError'?await blocked():e.name==='NotFoundError'?'Não achei câmera neste aparelho. Use uma foto.':'Não consegui abrir a câmera. Feche outros apps que estejam usando e tente de novo.')}}
+function hold(el,w,h){const z=Math.min(1,1600/Math.max(w,h));still.width=Math.round(w*z);still.height=Math.round(h*z);still.getContext('2d').drawImage(el,0,0,still.width,still.height);src=still;$('fz').textContent='Voltar à câmera';$('fz').setAttribute('aria-pressed',true)}
+$('go').onclick=open;
+$('view').onclick=e=>{if(!src||e.target.closest('#msg'))return;const f=fit();pos=[(e.clientX-f.b.left-f.x)/f.w,(e.clientY-f.b.top-f.y)/f.h];aim();read()};
+$('fz').onclick=()=>{if(src===video)hold(video,video.videoWidth,video.videoHeight);else if(stream?.active){src=video;video.play();$('fz').textContent='Congelar';$('fz').setAttribute('aria-pressed',false);aim()}else open()};
+$('wb').onclick=()=>{if(gain.some(g=>g!==1))gain=[1,1,1];else{if(!src)return;const c=sample(),m=Math.max(...c);if(m<.08){$('sub').textContent='Muito escuro. Mire num papel branco.';last=performance.now()+2000;return}gain=c.map(x=>Math.min(4,m/Math.max(x,.01)))}
+ const a=gain.some(g=>g!==1);$('wb').textContent=a?'Tirar ajuste':'Ajustar branco';$('wb').setAttribute('aria-pressed',a)};
+$('fl').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!gl)return fail('Este navegador não tem WebGL.');const im=new Image();im.onload=()=>{hold(im,im.naturalWidth,im.naturalHeight);URL.revokeObjectURL(im.src);ready()};im.onerror=()=>fail('Não consegui ler essa foto. Tente um JPG ou PNG.');im.src=URL.createObjectURL(f);e.target.value=''};
+const save=()=>{try{localStorage.setItem('camera-cores',JSON.stringify([$('t').value,$('k').value]))}catch(e){}};
+$('t').onchange=$('k').onchange=save;try{const s=JSON.parse(localStorage.getItem('camera-cores'));if(s){$('t').value=s[0];$('k').value=s[1]}}catch(e){}
+const mode=v=>{on=v;$('m1').setAttribute('aria-pressed',v);$('m0').setAttribute('aria-pressed',!v);$('fr').hidden=!v;aim()};
+$('m0').onclick=()=>mode(false);$('m1').onclick=()=>mode(true);
+const ro=new ResizeObserver(aim);ro.observe($('view'));video.onresize=aim;
+open(); // já pede a câmera ao entrar
+}
+</script></body></html>
